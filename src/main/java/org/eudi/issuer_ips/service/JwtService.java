@@ -10,7 +10,10 @@ import com.nimbusds.jwt.SignedJWT;
 import org.eudi.issuer_ips.config.CredentialProperties;
 import org.eudi.issuer_ips.config.IssuerUrlProperties;
 import org.eudi.issuer_ips.model.IpsCredentialType;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 
 import java.nio.charset.StandardCharsets;
@@ -60,6 +63,16 @@ public class JwtService {
     private final IssuerUrlProperties issuerUrls;
     private final Clock clock;
     private final Duration validity;
+
+    private static final Logger log = LoggerFactory.getLogger(JwtService.class);
+
+    /**
+     * NUR FÜR TESTS: macht die Signatur jedes ausgestellten SD-JWT absichtlich ungültig,
+     * damit Valera das Credential ablehnt (Test "Ehrliche Rückmeldung beim Laden").
+     * Default false. Einschalten: --issuer.test.break-signature=true
+     */
+    @Value("${issuer.test.break-signature:false}")
+    private boolean breakSignature;
 
     /** For unit tests without Spring: system clock, 30 days validity. */
     public JwtService(SigningKeyProvider signingKeyProvider, IssuerUrlProperties issuerUrls) {
@@ -156,11 +169,24 @@ public class JwtService {
         }
 
         // <issuer JWT>~<disclosure>~...~  (trailing "~": SD-JWT without key binding JWT)
-        StringBuilder result = new StringBuilder(sign(header(SD_JWT_TYPE), payload.build()));
+        String issuerJwt = sign(header(SD_JWT_TYPE), payload.build());
+        if (breakSignature) {
+            log.warn("issuer.test.break-signature=true: SD-JWT wird mit UNGÜLTIGER Signatur ausgestellt (nur für Tests!)");
+            issuerJwt = corruptSignature(issuerJwt);
+        }
+        StringBuilder result = new StringBuilder(issuerJwt);
         for (String d : disclosures) {
             result.append('~').append(d);
         }
         return result.append('~').toString();
+    }
+
+    /** Changes one character in the middle of the signature part, so the JWS no longer verifies. */
+    static String corruptSignature(String compactJws) {
+        int sigStart = compactJws.lastIndexOf('.') + 1;
+        int pos = sigStart + (compactJws.length() - sigStart) / 2;
+        char replacement = compactJws.charAt(pos) == 'A' ? 'B' : 'A';
+        return compactJws.substring(0, pos) + replacement + compactJws.substring(pos + 1);
     }
 
     /** ES256 header with the public key as jwk; no kid, x5c, jku. */
